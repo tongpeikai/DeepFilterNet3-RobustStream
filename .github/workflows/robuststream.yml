@@ -1,0 +1,19 @@
+name: RobustStream
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.10"
+      - name: Install test dependencies
+        run: uv pip install --system numpy==1.26.4 torch==2.1.2 fastapi pytest httpx
+      - name: Run independent module tests
+        run: python -m pytest -q tests_robuststream
