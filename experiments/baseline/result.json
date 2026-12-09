@@ -1,0 +1,15 @@
+{
+  "model": "DeepFilterNet3",
+  "epoch": 120,
+  "sample_rate": 48000,
+  "input_samples": 508591,
+  "output_samples": 508591,
+  "duration_s": 10.595645833333334,
+  "model_init_s": 0.7476668000017526,
+  "inference_s": 1.8835973000022932,
+  "rtf": 0.1777708815140458,
+  "nan_count": 0,
+  "inf_count": 0,
+  "peak": 0.6402280926704407,
+  "rms": 0.054594650864601135
+}
