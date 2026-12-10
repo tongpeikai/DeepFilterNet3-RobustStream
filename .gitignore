@@ -151,5 +151,6 @@ dmypy.json
 # RobustStream generated/runtime artifacts
 runtime_models/
 tools/*.exe
+tools/*.dll
 experiments/**/*.wav
 experiments/**/*.png

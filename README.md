@@ -59,6 +59,23 @@ JSON control messages are `{"event":"reset"}`, `{"event":"stats"}`, and `{"event
 Further documentation: [architecture](ARCHITECTURE.md), [independent contributions](CONTRIBUTIONS.md),
 [experiments](EXPERIMENTS.md), and [reproducibility](REPRODUCIBILITY.md).
 
+### Start the real DF3 service
+
+```powershell
+$env:PYTHONPATH='.'
+.venv310\Scripts\python.exe -m robuststream.server --model-dir runtime_models/DeepFilterNet3
+```
+
+`POST /v1/enhance` accepts a 48 kHz mono WAV and returns an enhanced WAV. `/v1/status` reports the
+active backend and explicitly states that the included context streaming adapter is not exact DF3
+recurrent-state inference.
+
+The adaptive benchmark stores all 24 measured combinations in
+`experiments/inference/adaptive_runtime.json`: 1/10 s audio, 1/2/4 concurrency, and 1/2/4/8 Torch
+threads. It records model-only time, end-to-end time, P95, RTF, throughput, CPU time and RSS. The
+separate thread sweep measured 0.301 s for 10.596 s audio (RTF 0.0284) at one thread versus 0.763 s
+(RTF 0.0720) at 32 threads: 2.53x under that stated protocol.
+
 ---
 
 ## Upstream DeepFilterNet README

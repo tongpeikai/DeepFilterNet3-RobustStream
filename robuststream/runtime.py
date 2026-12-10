@@ -32,6 +32,43 @@ class ThreadTuningResult:
         )
 
 
+@dataclass(frozen=True)
+class ResourceProfile:
+    duration_bucket_s: int
+    concurrency: int
+    threads: int
+    mean_ms: float
+    throughput_audio_s_per_s: float
+    cpu_percent: float
+    rss_mb: float
+
+
+class AdaptiveThreadPolicy:
+    """Selects a measured thread profile for audio length and active concurrency."""
+
+    def __init__(self, profiles: Iterable[ResourceProfile]):
+        self.profiles = tuple(profiles)
+        if not self.profiles:
+            raise ValueError("at least one measured profile is required")
+
+    def select(self, duration_s: float, concurrency: int) -> ResourceProfile:
+        if duration_s <= 0 or concurrency < 1:
+            raise ValueError("duration and concurrency must be positive")
+        return min(
+            self.profiles,
+            key=lambda p: (
+                abs(p.concurrency - concurrency),
+                abs(p.duration_bucket_s - duration_s),
+                -p.throughput_audio_s_per_s,
+            ),
+        )
+
+    @classmethod
+    def from_json(cls, path: str | Path) -> "AdaptiveThreadPolicy":
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls(ResourceProfile(**item) for item in data["profiles"])
+
+
 def tune_torch_threads(
     workload: Callable[[], object],
     *,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -105,3 +106,31 @@ class Df3ContextFactory:
             self._lock,
             context_samples=self.context_samples,
         )
+
+
+class OfflineDf3Enhancer:
+    """Exact upstream offline DF3 enhancement with one shared model load."""
+
+    sample_rate = 48_000
+    backend_name = "pytorch-df3-offline"
+
+    def __init__(self, model_dir: str | Path):
+        from df.enhance import init_df
+
+        self.model, self._state, _, self.epoch = init_df(
+            str(model_dir), log_file=None, log_level="ERROR"
+        )
+        self.model.eval()
+        self._lock = threading.Lock()
+
+    def enhance(self, samples: np.ndarray) -> np.ndarray:
+        from df.enhance import enhance
+
+        audio = np.asarray(samples, dtype=np.float32)
+        if audio.ndim != 1 or not np.isfinite(audio).all():
+            raise ValueError("audio must be finite mono samples")
+        with self._lock, torch.inference_mode():
+            output = enhance(
+                self.model, self._state, torch.from_numpy(audio[None, :]), pad=True
+            )
+        return output[0].cpu().numpy().astype(np.float32, copy=True)

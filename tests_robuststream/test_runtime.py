@@ -3,7 +3,12 @@ import json
 import pytest
 import torch
 
-from robuststream.runtime import apply_cached_threads, tune_torch_threads
+from robuststream.runtime import (
+    AdaptiveThreadPolicy,
+    ResourceProfile,
+    apply_cached_threads,
+    tune_torch_threads,
+)
 
 
 def test_tuner_selects_and_caches(tmp_path):
@@ -25,3 +30,14 @@ def test_tuner_selects_and_caches(tmp_path):
 def test_tuner_rejects_invalid_candidates(candidates):
     with pytest.raises(ValueError):
         tune_torch_threads(lambda: None, candidates=candidates)
+
+
+def test_adaptive_policy_prefers_matching_concurrency_then_duration():
+    profiles = [
+        ResourceProfile(1, 1, 1, 10, 50, 20, 100),
+        ResourceProfile(10, 1, 2, 20, 60, 30, 110),
+        ResourceProfile(10, 4, 1, 80, 100, 70, 150),
+    ]
+    policy = AdaptiveThreadPolicy(profiles)
+    assert policy.select(8, 4).threads == 1
+    assert policy.select(9, 1).threads == 2

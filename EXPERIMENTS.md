@@ -32,3 +32,10 @@ Seven timed runs after warm-up on a 24-logical-core CPU:
 
 Five runs at four threads produced a 1.067x speedup, while STOI changed from 0.97429 to 0.97239
 and SI-SDR from 20.015 dB to 19.641 dB. It is not enabled in the runtime.
+
+## Adaptive runtime profile
+
+`experiments/inference/adaptive_runtime.json` is the complete 24-row raw result. Each row records
+audio length bucket, concurrency, Torch threads, model-only mean time, end-to-end mean/P95 time,
+RTF, audio throughput, CPU time-derived utilization, and process RSS. It used one warm-up and three
+timed repetitions per combination with the same bundled input and epoch-120 checkpoint.
