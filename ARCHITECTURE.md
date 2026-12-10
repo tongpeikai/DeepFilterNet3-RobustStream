@@ -1,9 +1,11 @@
 # Architecture
 
 ```text
-WebSocket float32 chunks
+WebSocket V1/V2 chunks -- protocol validation
         |
         v
+FairSloScheduler -- SLO admission / user fairness / retry hints
+        |
 SessionManager -- max sessions / bounded queue / backpressure
         |
         +-- session A: processor state + metrics
@@ -22,3 +24,6 @@ replacement for the upstream Rust `DfTract` loop.
 
 Binary WebSocket frames contain little-endian mono float32 samples at 48 kHz. JSON control frames
 currently support `reset` and `stats`. Invalid/non-finite input is rejected before enqueueing.
+
+The scheduler pressure result is stored in `experiments/inference/scheduler_pressure.json` and
+uses a simulated backend, so policy testing does not consume model inference time.

@@ -26,3 +26,16 @@ DF3 checkpoint and input. Model outputs are unchanged because only scheduling is
 - Short-context pseudo-streaming: 20 ms chunks met deadlines but materially reduced STOI/SI-SDR;
   retained only as an explicitly labelled compatibility backend.
 - ONNX migration alone: the official native executable was slower than tuned PyTorch on this host.
+
+## 3. SLO-aware fair scheduling and overload protection
+
+`robuststream/scheduler.py` adds round-robin per-user service above the existing fixed queues. It
+uses measured RTF for admission estimates, enforces per-user limits, honors priority/deadline
+budgets, and returns retry hints. This is scheduling policy, not a duplicate of queue backpressure.
+
+## 4. Reliable audio stream protocol
+
+`robuststream/protocol.py` adds optional V2 negotiation, sequence numbers, microsecond timestamps,
+bounded float32 chunks, duplicate/missing detection, reset semantics and finite-audio validation.
+Legacy V1 raw float32 chunks remain supported. Reset is transport/session recovery only; it does not
+claim to restore model GRU state.

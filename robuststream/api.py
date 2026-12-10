@@ -12,6 +12,7 @@ from fastapi.responses import Response
 
 from .backends import IdentityProcessor
 from .engine import BackpressureError, SessionManager
+from .protocol import ProtocolError, StreamProtocolV2
 
 
 class AudioEnhancer(Protocol):
@@ -65,6 +66,7 @@ def create_app(
     async def stream(websocket: WebSocket) -> None:
         await websocket.accept()
         session_id = await manager.create()
+        protocol_v2: StreamProtocolV2 | None = None
         await websocket.send_json(
             {"event": "ready", "session_id": session_id, "sample_rate": 48_000}
         )
@@ -73,10 +75,20 @@ def create_app(
                 message = await websocket.receive()
                 if message.get("bytes") is not None:
                     raw = message["bytes"]
+                    if protocol_v2 is not None:
+                        try:
+                            _, _, chunk = protocol_v2.decode(raw)
+                        except ProtocolError as exc:
+                            await websocket.send_json({"event": "protocol_error", "detail": str(exc), "recoverable": True})
+                            continue
+                    else:
+                        chunk = None
                     if len(raw) % 4:
-                        await websocket.send_json({"event": "error", "detail": "unaligned float32"})
+                        if protocol_v2 is None:
+                            await websocket.send_json({"event": "error", "detail": "unaligned float32"})
                         continue
-                    chunk = np.frombuffer(raw, dtype="<f4").copy()
+                    if chunk is None:
+                        chunk = np.frombuffer(raw, dtype="<f4").copy()
                     try:
                         output = await manager.process(session_id, chunk)
                         await websocket.send_bytes(output.astype("<f4", copy=False).tobytes())
@@ -84,8 +96,16 @@ def create_app(
                         await websocket.send_json({"event": "backpressure", "detail": str(exc)})
                 elif message.get("text") is not None:
                     command = json.loads(message["text"])
-                    if command.get("event") == "reset":
+                    if command.get("event") == "start" and command.get("protocol") == 2:
+                        if command.get("sample_rate") != 48_000 or command.get("channels", 1) != 1:
+                            await websocket.send_json({"event": "protocol_error", "detail": "only mono 48 kHz is supported", "recoverable": False})
+                            continue
+                        protocol_v2 = StreamProtocolV2(max_chunk_samples=48_000)
+                        await websocket.send_json({"event": "protocol_ready", "version": 2})
+                    elif command.get("event") == "reset":
                         await manager.reset(session_id)
+                        if protocol_v2:
+                            protocol_v2.reset()
                         await websocket.send_json({"event": "reset"})
                     elif command.get("event") == "stats":
                         await websocket.send_json(

@@ -5,6 +5,7 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 
 from robuststream.api import create_app
+from robuststream.protocol import StreamProtocolV2
 
 
 class GainEnhancer:
@@ -42,3 +43,39 @@ def test_audio_upload_runs_configured_enhancer():
     output, sample_rate = sf.read(BytesIO(response.content), dtype="float32")
     assert sample_rate == 48_000
     np.testing.assert_allclose(output, audio * 0.5, atol=1e-6)
+
+
+def test_v2_protocol_accepts_sequence_and_reset():
+    client = TestClient(create_app())
+    with client.websocket_connect("/v1/stream") as socket:
+        socket.receive_json()
+        socket.send_json({"event": "start", "protocol": 2, "sample_rate": 48_000, "channels": 1})
+        assert socket.receive_json()["event"] == "protocol_ready"
+        socket.send_bytes(StreamProtocolV2.encode(0, 100, np.ones(8, np.float32)))
+        assert len(socket.receive_bytes()) == 32
+        socket.send_json({"event": "reset"})
+        assert socket.receive_json()["event"] == "reset"
+
+
+def test_v2_protocol_reports_duplicate_and_missing_chunks():
+    client = TestClient(create_app())
+    with client.websocket_connect("/v1/stream") as socket:
+        socket.receive_json()
+        socket.send_json({"event": "start", "protocol": 2, "sample_rate": 48_000})
+        socket.receive_json()
+        socket.send_bytes(StreamProtocolV2.encode(0, 100, np.ones(8, np.float32)))
+        socket.receive_bytes()
+        socket.send_bytes(StreamProtocolV2.encode(0, 200, np.ones(8, np.float32)))
+        assert socket.receive_json()["event"] == "protocol_error"
+        socket.send_bytes(StreamProtocolV2.encode(2, 300, np.ones(8, np.float32)))
+        assert socket.receive_json()["event"] == "protocol_error"
+
+
+def test_v2_protocol_rejects_wrong_format_before_audio_processing():
+    client = TestClient(create_app())
+    with client.websocket_connect("/v1/stream") as socket:
+        socket.receive_json()
+        socket.send_json({"event": "start", "protocol": 2, "sample_rate": 16_000})
+        message = socket.receive_json()
+        assert message["event"] == "protocol_error"
+        assert message["recoverable"] is False

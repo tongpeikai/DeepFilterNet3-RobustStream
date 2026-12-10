@@ -15,3 +15,10 @@ I started from the upstream DeepFilterNet3 pretrained checkpoint and kept its mo
 **What is independently authored?** `robuststream/engine.py`, `api.py`, `server.py`, `runtime.py`, benchmark scripts, tests, and release documentation. DF3 architecture, checkpoint, and libDF DSP remain upstream.
 
 **What was not done?** No training, fine-tuning, dataset download, or fabricated PESQ result.
+
+**Why add a scheduler above the queue?** The queue prevents unbounded memory growth; the scheduler
+adds policy. It estimates wait from RTF, rejects requests that cannot meet their latency budget, and
+round-robins users so one client cannot monopolise capacity.
+
+**What does protocol recovery guarantee?** It validates and re-synchronizes the transport/session
+contract. It does not claim to recover DeepFilterNet GRU hidden state.

@@ -39,3 +39,9 @@ and SI-SDR from 20.015 dB to 19.641 dB. It is not enabled in the runtime.
 audio length bucket, concurrency, Torch threads, model-only mean time, end-to-end mean/P95 time,
 RTF, audio throughput, CPU time-derived utilization, and process RSS. It used one warm-up and three
 timed repetitions per combination with the same bundled input and epoch-120 checkpoint.
+
+## Scheduler pressure test
+
+`experiments/inference/scheduler_pressure.json` records a simulated 3-user load: 60 submitted
+tasks, 24 accepted, 36 rejected at configured limits, exactly 8 completed per user, 65.18 tasks/s
+throughput, 325.75 ms P95 queue wait, and 60% rejection rate.

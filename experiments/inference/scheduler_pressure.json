@@ -1,0 +1,17 @@
+{
+  "users": 3,
+  "submitted": 60,
+  "accepted": 24,
+  "rejected": 36,
+  "completed_by_user": {
+    "alice": 8,
+    "bob": 8,
+    "carol": 8
+  },
+  "wall_s": 0.36821479999343865,
+  "throughput_tasks_per_s": 65.17934640440217,
+  "p95_queue_wait_ms": 325.750000008702,
+  "rejection_rate": 0.6,
+  "max_inflight": 4,
+  "max_per_user": 8
+}

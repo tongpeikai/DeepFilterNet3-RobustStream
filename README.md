@@ -59,6 +59,14 @@ JSON control messages are `{"event":"reset"}`, `{"event":"stats"}`, and `{"event
 Further documentation: [architecture](ARCHITECTURE.md), [independent contributions](CONTRIBUTIONS.md),
 [experiments](EXPERIMENTS.md), and [reproducibility](REPRODUCIBILITY.md).
 
+### Scheduling and protocol additions
+
+The optional `FairSloScheduler` adds RTF-based admission, per-user round-robin fairness,
+priority/deadline checks and retry hints above the existing bounded queues. Protocol V2 adds
+sequence/timestamp/format validation, duplicate and gap detection, bounded chunks and reset
+feedback while preserving legacy V1 raw float32 clients. The simulated pressure result is saved in
+`experiments/inference/scheduler_pressure.json`.
+
 ### Start the real DF3 service
 
 ```powershell
