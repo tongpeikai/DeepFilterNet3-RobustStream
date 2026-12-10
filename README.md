@@ -1,42 +1,184 @@
 # DeepFilterNet3-RobustStream
 
-An engineering-focused extension of DeepFilterNet3 for reliable multi-session audio streaming,
-measured CPU inference tuning, and reproducible deployment experiments.
+Reliable multi-session speech enhancement and adaptive inference optimization built around the
+upstream [DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet) pretrained model.
 
-> **Upstream attribution:** DeepFilterNet, its neural architectures, Rust DSP runtime, pretrained
-> checkpoints, and original demo are by Hendrik Schröter / the DeepFilterNet contributors. This
-> repository retains the upstream MIT and Apache-2.0 licenses. The independent additions live in
-> `robuststream/`, `tests_robuststream/`, and `experiments/`; see [CONTRIBUTIONS.md](CONTRIBUTIONS.md).
+Repository: [github.com/tongpeikai/DeepFilterNet3-RobustStream](https://github.com/tongpeikai/DeepFilterNet3-RobustStream)
 
-## What was independently built
+> This project extends an existing pretrained model and runtime; it does **not** train or fine-tune a
+> new speech-enhancement network. Independent work is the service, scheduling, protocol, testing, and
+> runtime-optimization layer in `robuststream/`.
 
-- A backend-agnostic streaming control plane with isolated sessions, bounded queues, explicit
-  backpressure, arbitrary chunk handling, reset/close/reaping, and P50/P95/P99/RTF statistics.
-- A binary float32 FastAPI WebSocket transport with recovery controls and tested disconnect paths.
-- A workload-driven Torch CPU thread tuner. On the measured 24-logical-core host it selected one
-  thread and reduced mean inference time from 0.763 s to 0.301 s for 10.596 s of audio: **2.53x
-  faster**, with identical model weights and output.
-- A reproducible evaluation suite that records positive and negative results. INT8 and short-context
-  pseudo-streaming were tested and rejected as headline improvements because their trade-offs were
-  not good enough.
+[Architecture](#system-architecture) · [Benchmarks](#performance-benchmarks) · [Quick start](#installation-and-quick-start) · [中文简介](#中文项目简介)
 
-## Measured results
+## Project overview
 
-All values are real local runs on the bundled 48 kHz 0 dB sample; see [EXPERIMENTS.md](EXPERIMENTS.md)
-and the raw JSON files under `experiments/`.
+DeepFilterNet3-RobustStream turns DeepFilterNet3 into a testable application service for multiple
+clients submitting audio concurrently. It addresses session isolation, bounded buffering, overload
+policy, stream validation, recovery feedback, and hardware-specific inference tuning around a
+pretrained speech model.
 
-| Variant | STOI | SI-SDR | RTF |
-|---|---:|---:|---:|
-| Noisy input | 0.94842 | 6.045 dB | n/a |
-| Official DF3, tuned PyTorch CPU | 0.97429 | 20.015 dB | **0.0284** |
-| Official Rust/ONNX executable | 0.97419 | 20.008 dB | 0.0883 |
-| 250 ms context-stream fallback | 0.96831 | 20.021 dB | 0.2456 |
+## Key features
 
-The context-stream backend is labelled a fallback because official ONNX exports do not expose GRU
-hidden state. The 20 ms candidate met compute deadlines but reduced STOI to 0.92192, so it is not
-presented as a quality-preserving low-latency solution.
+- Multi-session audio processing with isolated state and cleanup.
+- Fair SLO-aware scheduling with RTF-based admission, priorities, deadlines, and retry hints.
+- Adaptive CPU inference tuning based on measured workload profiles.
+- Reliable WebSocket Protocol V2 with sequence/timestamp checks and V1 compatibility.
+- Bounded queues, backpressure, overload rejection, reset, and idle-session reaping.
+- WAV enhancement API backed by the official DeepFilterNet3 checkpoint.
 
-## Quick start (Windows)
+## System architecture
+
+```mermaid
+flowchart LR
+    C[Audio client] --> API[FastAPI]
+    API --> WS[WebSocket V1/V2]
+    WS --> P[Protocol validation]
+    P --> S[FairSloScheduler]
+    S --> M[SessionManager]
+    M --> DF[DeepFilterNet3 inference]
+    DF --> OUT[Enhanced audio]
+    T[Runtime tuner] -. config .-> DF
+    M --> MON[Latency / RTF / queue / CPU-RSS metrics]
+    S --> MON
+```
+
+The actual request path is `protocol validation → FairSloScheduler → SessionManager.process`.
+Protocol reset restores the transport/session contract; it is not claimed to restore DeepFilterNet3
+GRU hidden state. The included context backend is bounded-history fallback, not exact recurrent-state
+streaming.
+
+## Independent engineering contributions
+
+### 1. Multi-session audio processing engine
+
+**Problem:** Clients must remain isolated and slow consumers must not grow memory without bound.
+
+**Implementation:** `robuststream/engine.py` provides per-session processors, bounded asyncio queues,
+backpressure, reset/close, idle reaping, worker cleanup, and latency/RTF telemetry. `api.py` exposes
+the binary WebSocket transport.
+
+**Engineering value:** The backend is replaceable; resource ownership is separated from model internals.
+
+### 2. Adaptive inference performance optimization
+
+**Problem:** More CPU threads can make a small neural audio graph slower through oversubscription.
+
+**Implementation:** `robuststream/runtime.py` and `experiments/benchmark_threads.py` benchmark the
+real workload, select a measured Torch thread count, cache it, and report latency, RTF, throughput,
+CPU time, and RSS.
+
+**Engineering value:** Runtime configuration is evidence-driven; model weights are unchanged.
+
+### 3. SLO-aware fair scheduling and admission control
+
+**Problem:** Fixed queue limits provide backpressure but do not decide user fairness or whether a new
+request can meet its latency budget.
+
+**Implementation:** `robuststream/scheduler.py` adds per-user round-robin service, priority handling,
+RTF-based wait estimation, deadline checks, per-user limits, and explicit overload retry hints. The
+WebSocket handler routes every accepted audio chunk through this scheduler.
+
+**Engineering value:** One client cannot monopolize capacity, and infeasible requests can be rejected early.
+
+### 4. Reliable audio streaming Protocol V2
+
+**Problem:** Raw bytes alone do not identify gaps, duplicates, timestamp regressions, or invalid sizes.
+
+**Implementation:** `robuststream/protocol.py` defines version negotiation, little-endian float32
+chunks, sequence numbers, microsecond timestamps, finite-value checks, bounded sizes, duplicate/gap
+detection, and reset feedback. Legacy V1 raw float32 clients remain supported.
+
+**Engineering value:** Failures become explicit protocol events instead of silent audio corruption.
+
+## Performance benchmarks
+
+All values are real local measurements using bundled 48 kHz audio and the DeepFilterNet3 epoch-120
+checkpoint. They are environment-specific, not universal production guarantees.
+
+### CPU inference sweep
+
+Audio duration: **10.596 s**; seven timed runs after warm-up; same input, checkpoint, and CPU host.
+
+| Configuration | Inference time | RTF |
+|---|---:|---:|
+| 32 Torch threads | 0.763 s | 0.0720 |
+| 1 Torch thread | 0.301 s | 0.0284 |
+
+Measured speedup: **2.53×**. Full data: [thread_sweep.json](experiments/inference/thread_sweep.json).
+
+### Scheduler pressure test
+
+Simulated backend; this isolates scheduling policy from model inference cost.
+
+| Metric | Result |
+|---|---:|
+| Submitted tasks | 60 |
+| Accepted tasks | 24 |
+| Rejected tasks | 36 |
+| Throughput | 65.18 tasks/s |
+| P95 queue wait | 325.75 ms |
+| Max concurrency | 4 |
+| Completed per user | 8 |
+
+Raw data: [scheduler_pressure.json](experiments/inference/scheduler_pressure.json).
+
+## API reference
+
+### `POST /v1/enhance`
+
+Accepts a 48 kHz mono WAV and returns `audio/wav` with float32 enhanced audio.
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8000/v1/enhance `
+  -H "Content-Type: audio/wav" --data-binary "@assets/noisy_snr0.wav" -o enhanced.wav
+```
+
+### `GET /v1/status`
+
+Returns backend and streaming-semantics information.
+
+### `WebSocket /v1/stream`
+
+V1 clients send raw little-endian mono float32 bytes at 48 kHz. JSON controls:
+
+```json
+{"event":"stats"}
+{"event":"reset"}
+{"event":"close"}
+```
+
+V2 is opt-in:
+
+```json
+{"event":"start","protocol":2,"sample_rate":48000,"channels":1}
+```
+
+The server replies with `protocol_ready`. Each binary frame is a 16-byte little-endian header
+(`uint64 sequence`, `uint64 timestamp_us`) followed by float32 samples. Errors are returned as
+`protocol_error` with `recoverable`. The optional `user_id` query parameter selects scheduler identity.
+
+## Project structure
+
+```text
+robuststream/
+  engine.py       # sessions, queues, worker lifecycle, metrics
+  scheduler.py    # SLO admission and fair per-user scheduling
+  protocol.py     # WebSocket V2 framing and validation
+  runtime.py      # measured Torch thread tuning
+  api.py          # FastAPI routes and WebSocket integration
+  server.py       # runnable service entry point
+tests_robuststream/  # independent and integration tests
+experiments/          # scripts and versioned JSON results
+DeepFilterNet/        # upstream Python model implementation
+libDF/, pyDF/         # upstream DSP/runtime components
+models/               # upstream model archives
+```
+
+## Installation and quick start
+
+The verified Windows environment uses CPython 3.10 because the available `DeepFilterLib 0.5.6`
+wheel targets CPython 3.10.
 
 ```powershell
 python -m pip install uv
@@ -46,377 +188,53 @@ uv pip install --python .venv310\Scripts\python.exe -r requirements-robuststream
 uv pip install --python .venv310\Scripts\python.exe --no-deps -e .\DeepFilterNet
 ```
 
-Extract `models/DeepFilterNet3.zip` to `runtime_models/DeepFilterNet3`, then:
-
-```powershell
-.venv310\Scripts\python.exe -m pytest -q tests_robuststream
-.venv310\Scripts\uvicorn.exe robuststream.api:app --host 127.0.0.1 --port 8000
-```
-
-The WebSocket endpoint is `/v1/stream`. Binary messages are mono little-endian float32 at 48 kHz;
-JSON control messages are `{"event":"reset"}`, `{"event":"stats"}`, and `{"event":"close"}`.
-
-Further documentation: [architecture](ARCHITECTURE.md), [independent contributions](CONTRIBUTIONS.md),
-[experiments](EXPERIMENTS.md), and [reproducibility](REPRODUCIBILITY.md).
-
-### Scheduling and protocol additions
-
-`FairSloScheduler` adds RTF-based admission, per-user round-robin fairness,
-priority/deadline checks and retry hints above the existing bounded queues. Protocol V2 adds
-sequence/timestamp/format validation, duplicate and gap detection, bounded chunks and reset
-feedback while preserving legacy V1 raw float32 clients. The simulated pressure result is saved in
-`experiments/inference/scheduler_pressure.json`.
-
-### Start the real DF3 service
+Extract the provided `models/DeepFilterNet3.zip` to `runtime_models/DeepFilterNet3`, then:
 
 ```powershell
 $env:PYTHONPATH='.'
 .venv310\Scripts\python.exe -m robuststream.server --model-dir runtime_models/DeepFilterNet3
 ```
 
-`POST /v1/enhance` accepts a 48 kHz mono WAV and returns an enhanced WAV. `/v1/status` reports the
-active backend and explicitly states that the included context streaming adapter is not exact DF3
-recurrent-state inference.
+Run tests:
 
-The adaptive benchmark stores all 24 measured combinations in
-`experiments/inference/adaptive_runtime.json`: 1/10 s audio, 1/2/4 concurrency, and 1/2/4/8 Torch
-threads. It records model-only time, end-to-end time, P95, RTF, throughput, CPU time and RSS. The
-separate thread sweep measured 0.301 s for 10.596 s audio (RTF 0.0284) at one thread versus 0.763 s
-(RTF 0.0720) at 32 threads: 2.53x under that stated protocol.
-
----
-
-## Upstream DeepFilterNet README
-
-# DeepFilterNet
-A Low Complexity Speech Enhancement Framework for Full-Band Audio (48kHz) using on Deep Filtering.
-
-![deepfilternet3](https://user-images.githubusercontent.com/16517898/225623209-a54fea75-ca00-404c-a394-c91d2d1146d2.svg)
-
-For PipeWire integration as a virtual noise suppression microphone look [here](https://github.com/Rikorose/DeepFilterNet/blob/main/ladspa/README.md).
-
-### Demo
-
-https://github.com/Rikorose/DeepFilterNet/assets/16517898/79679fd7-de73-4c22-948c-891927c7d2ca
-
-To run the demo (linux only) use:
-```bash
-cargo +nightly run -p df-demo --features ui --bin df-demo --release
+```powershell
+.venv310\Scripts\python.exe -m pytest -q tests_robuststream
 ```
 
-### News
+## Testing
 
-- New DeepFilterNet Demo: *DeepFilterNet: Perceptually Motivated Real-Time Speech Enhancement*
-  - Paper: https://arxiv.org/abs/2305.08227
-  - Video: https://youtu.be/EO7n96YwnyE
+Final local result: **21/21 tests passed**. Coverage includes multi-session isolation, arbitrary
+chunks, queue backpressure, fairness/no-starvation, deadline rejection, protocol duplicates/gaps/
+timestamps, invalid audio, V1/V2 WebSocket behavior, reset, upload enhancement, and scheduler
+integration on real WebSocket requests.
 
-- New Multi-Frame Filtering Paper: *Deep Multi-Frame Filtering for Hearing Aids*
-  - Paper: https://arxiv.org/abs/2305.08225
+## Limitations
 
-- Real-time version and a LADSPA plugin
-  - [Pre-compiled binary](#deep-filter), no python dependencies. Usage: `deep-filter audio-file.wav`
-  - [LADSPA plugin](ladspa/) with pipewire filter-chain integration for real-time noise reduction on your mic.
+- Uses the upstream DeepFilterNet3 pretrained checkpoint; no training or fine-tuning was done.
+- The context streaming adapter is bounded-history reconstruction, not exact recurrent-state DF3
+  streaming. The scheduler/protocol layer does not claim to restore GRU state.
+- CPU tuning depends on hardware, Torch build, thread affinity, and workload shape.
+- Pressure results are controlled local measurements, not production SLA guarantees.
+- PESQ is not reported because it was not installed in the final environment.
 
-- DeepFilterNet2 Paper: *DeepFilterNet2: Towards Real-Time Speech Enhancement on Embedded Devices for Full-Band Audio*
-  - Paper: https://arxiv.org/abs/2205.05474
-  - Samples: https://rikorose.github.io/DeepFilterNet2-Samples/
-  - Demo: https://huggingface.co/spaces/hshr/DeepFilterNet2
+## License and acknowledgements
 
-- Original DeepFilterNet Paper: *DeepFilterNet: A Low Complexity Speech Enhancement Framework for Full-Band Audio based on Deep Filtering*
-  - Paper: https://arxiv.org/abs/2110.05588
-  - Samples: https://rikorose.github.io/DeepFilterNet-Samples/
-  - Demo: https://huggingface.co/spaces/hshr/DeepFilterNet
-  - Video Lecture: https://youtu.be/it90gBqkY6k
+The upstream model, architecture, DSP/runtime components, checkpoints, authors, and citations remain
+attributed to [Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet). This repository
+preserves the upstream [MIT](LICENSE-MIT) and [Apache-2.0](LICENSE-APACHE) licenses. Personal additions
+are the `robuststream/` modules, tests, benchmark scripts, and documentation.
 
-## Usage
-
-### deep-filter
-
-Download a pre-compiled deep-filter binary from the [release page](https://github.com/Rikorose/DeepFilterNet/releases/).
-You can use `deep-filter` to suppress noise in noisy .wav audio files. Currently, only wav files with a sampling rate of 48kHz are supported.
-
-```bash
-USAGE:
-    deep-filter [OPTIONS] [FILES]...
-
-ARGS:
-    <FILES>...
-
-OPTIONS:
-    -D, --compensate-delay
-            Compensate delay of STFT and model lookahead
-    -h, --help
-            Print help information
-    -m, --model <MODEL>
-            Path to model tar.gz. Defaults to DeepFilterNet2.
-    -o, --out-dir <OUT_DIR>
-            [default: out]
-    --pf
-            Enable postfilter
-    -v, --verbose
-            Logging verbosity
-    -V, --version
-            Print version information
-```
-
-If you want to use the pytorch backend e.g. for GPU processing, see further below for the Python usage.
-
-### DeepFilterNet Framework
-
-This framework supports Linux, MacOS and Windows. Training is only tested under Linux. The framework is structured as follows:
-
-* `libDF` contains Rust code used for data loading and augmentation.
-* `DeepFilterNet` contains DeepFilterNet code training, evaluation and visualization as well as pretrained model weights.
-* `pyDF` contains a Python wrapper of libDF STFT/ISTFT processing loop.
-* `pyDF-data` contains a Python wrapper of libDF dataset functionality and provides a pytorch data loader.
-* `ladspa` contains a LADSPA plugin for real-time noise suppression.
-* `models` contains pretrained for usage in DeepFilterNet (Python) or libDF/deep-filter (Rust)
-
-### DeepFilterNet Python: PyPI
-
-Install the DeepFilterNet Python wheel via pip:
-```bash
-# Install cpu/cuda pytorch (>=1.9) dependency from pytorch.org, e.g.:
-pip install torch torchaudio -f https://download.pytorch.org/whl/cpu/torch_stable.html
-# Install DeepFilterNet
-pip install deepfilternet
-# Or install DeepFilterNet including data loading functionality for training (Linux only)
-pip install deepfilternet[train]
-```
-
-To enhance noisy audio files using DeepFilterNet run
-```bash
-# Specify an output directory with --output-dir [OUTPUT_DIR]
-deepFilter path/to/noisy_audio.wav
-```
-
-### Manual Installation
-
-Install cargo via [rustup](https://rustup.rs/). Usage of a `conda` or `virtualenv` recommended.
-Please read the comments and only execute the commands that you need.
-
-Installation of python dependencies and libDF:
-```bash
-cd path/to/DeepFilterNet/  # cd into repository
-# Recommended: Install or activate a python env
-# Mandatory: Install cpu/cuda pytorch (>=1.8) dependency from pytorch.org, e.g.:
-pip install torch torchaudio -f https://download.pytorch.org/whl/cpu/torch_stable.html
-# Install build dependencies used to compile libdf and DeepFilterNet python wheels
-pip install maturin poetry
-
-#  Install remaining DeepFilterNet python dependencies
-# *Option A:* Install DeepFilterNet python wheel globally within your environment. Do this if you want use
-# this repos as is, and don't want to develop within this repository.
-poetry -C DeepFilterNet install -E train -E eval
-# *Option B:* If you want to develop within this repo, install only dependencies and work with the repository version
-poetry -C DeepFilterNet install -E train -E eval --no-root
-export PYTHONPATH=$PWD/DeepFilterNet # And set the python path correctly
-
-# Build and install libdf python package required for enhance.py
-maturin develop --release -m pyDF/Cargo.toml
-# *Optional*: Install libdfdata python package with dataset and dataloading functionality for training
-# Required build dependency: HDF5 headers (e.g. ubuntu: libhdf5-dev)
-maturin develop --release -m pyDF-data/Cargo.toml
-# If you have troubles with hdf5 you may try to build and link hdf5 statically:
-maturin develop --release --features hdf5-static -m pyDF-data/Cargo.toml
-```
-
-### Use DeepFilterNet from command line
-
-To enhance noisy audio files using DeepFilterNet run
-```bash
-$ python DeepFilterNet/df/enhance.py --help
-usage: enhance.py [-h] [--model-base-dir MODEL_BASE_DIR] [--pf] [--output-dir OUTPUT_DIR] [--log-level LOG_LEVEL] [--compensate-delay]
-                  noisy_audio_files [noisy_audio_files ...]
-
-positional arguments:
-  noisy_audio_files     List of noise files to mix with the clean speech file.
-
-optional arguments:
-  -h, --help            show this help message and exit
-  --model-base-dir MODEL_BASE_DIR, -m MODEL_BASE_DIR
-                        Model directory containing checkpoints and config.
-                        To load a pretrained model, you may just provide the model name, e.g. `DeepFilterNet`.
-                        By default, the pretrained DeepFilterNet2 model is loaded.
-  --pf                  Post-filter that slightly over-attenuates very noisy sections.
-  --output-dir OUTPUT_DIR, -o OUTPUT_DIR
-                        Directory in which the enhanced audio files will be stored.
-  --log-level LOG_LEVEL
-                        Logger verbosity. Can be one of (debug, info, error, none)
-  --compensate-delay, -D
-                        Add some paddig to compensate the delay introduced by the real-time STFT/ISTFT implementation.
-
-# Enhance audio with original DeepFilterNet
-python DeepFilterNet/df/enhance.py -m DeepFilterNet path/to/noisy_audio.wav
-
-# Enhance audio with DeepFilterNet2
-python DeepFilterNet/df/enhance.py -m DeepFilterNet2 path/to/noisy_audio.wav
-```
-
-### Use DeepFilterNet within your Python script
-
-```py
-from df import enhance, init_df
-
-model, df_state, _ = init_df()  # Load default model
-enhanced_audio = enhance(model, df_state, noisy_audio)
-```
-
-See [here](https://github.com/Rikorose/DeepFilterNet/blob/main/scripts/external_usage.py) for a full example.
-
-### Training
-
-The entry point is `DeepFilterNet/df/train.py`. It expects a data directory containing HDF5 dataset
-as well as a dataset configuration json file.
-
-So, you first need to create your datasets in HDF5 format. Each dataset typically only
-holds training, validation, or test set of noise, speech or RIRs.
-```py
-# Install additional dependencies for dataset creation
-pip install h5py librosa soundfile
-# Go to DeepFilterNet python package
-cd path/to/DeepFilterNet/DeepFilterNet
-# Prepare text file (e.g. called training_set.txt) containing paths to .wav files
-#
-# usage: prepare_data.py [-h] [--num_workers NUM_WORKERS] [--max_freq MAX_FREQ] [--sr SR] [--dtype DTYPE]
-#                        [--codec CODEC] [--mono] [--compression COMPRESSION]
-#                        type audio_files hdf5_db
-#
-# where:
-#   type: One of `speech`, `noise`, `rir`
-#   audio_files: Text file containing paths to audio files to include in the dataset
-#   hdf5_db: Output HDF5 dataset.
-python df/scripts/prepare_data.py --sr 48000 speech training_set.txt TRAIN_SET_SPEECH.hdf5
-```
-All datasets should be made available in one dataset folder for the train script.
-
-The dataset configuration file should contain 3 entries: "train", "valid", "test". Each of those
-contains a list of datasets (e.g. a speech, noise and a RIR dataset). You can use multiple speech
-or noise dataset. Optionally, a sampling factor may be specified that can be used to over/under-sample
-the dataset. Say, you have a specific dataset with transient noises and want to increase the amount
-of non-stationary noises by oversampling. In most cases you want to set this factor to 1.
-
-<details>
-  <summary>Dataset config example:</summary>
-<p>
-  
-`dataset.cfg`
-
-```json
-{
-  "train": [
-    [
-      "TRAIN_SET_SPEECH.hdf5",
-      1.0
-    ],
-    [
-      "TRAIN_SET_NOISE.hdf5",
-      1.0
-    ],
-    [
-      "TRAIN_SET_RIR.hdf5",
-      1.0
-    ]
-  ],
-  "valid": [
-    [
-      "VALID_SET_SPEECH.hdf5",
-      1.0
-    ],
-    [
-      "VALID_SET_NOISE.hdf5",
-      1.0
-    ],
-    [
-      "VALID_SET_RIR.hdf5",
-      1.0
-    ]
-  ],
-  "test": [
-    [
-      "TEST_SET_SPEECH.hdf5",
-      1.0
-    ],
-    [
-      "TEST_SET_NOISE.hdf5",
-      1.0
-    ],
-    [
-      "TEST_SET_RIR.hdf5",
-      1.0
-    ]
-  ]
-}
-```
-
-</p>
-</details>
-
-Finally, start the training script. The training script may create a model `base_dir` if not
-existing used for logging, some audio samples, model checkpoints, and config. If no config file is
-found, it will create a default config. See
-[DeepFilterNet/pretrained_models/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet/blob/main/DeepFilterNet/pretrained_models/DeepFilterNet/config.ini)
-for a config file.
-```py
-# usage: train.py [-h] [--debug] data_config_file data_dir base_dir
-python df/train.py path/to/dataset.cfg path/to/data_dir/ path/to/base_dir/
-```
-
-## Citation Guide
-
-To reproduce any metrics, we recomend to use the python implementation via `pip install deepfilternet`.
-
-If you use this framework, please cite: *DeepFilterNet: A Low Complexity Speech Enhancement Framework for Full-Band Audio based on Deep Filtering*
-```bibtex
-@inproceedings{schroeter2022deepfilternet,
-  title={{DeepFilterNet}: A Low Complexity Speech Enhancement Framework for Full-Band Audio based on Deep Filtering}, 
-  author = {Schröter, Hendrik and Escalante-B., Alberto N. and Rosenkranz, Tobias and Maier, Andreas},
-  booktitle={ICASSP 2022 IEEE International Conference on Acoustics, Speech and Signal Processing (ICASSP)},
-  year={2022},
-  organization={IEEE}
-}
-```
-
-If you use the DeepFilterNet2 model, please cite: *DeepFilterNet2: Towards Real-Time Speech Enhancement on Embedded Devices for Full-Band Audio*
-
-```bibtex
-@inproceedings{schroeter2022deepfilternet2,
-  title = {{DeepFilterNet2}: Towards Real-Time Speech Enhancement on Embedded Devices for Full-Band Audio},
-  author = {Schröter, Hendrik and Escalante-B., Alberto N. and Rosenkranz, Tobias and Maier, Andreas},
-  booktitle={17th International Workshop on Acoustic Signal Enhancement (IWAENC 2022)},
-  year = {2022},
-}
-```
-
-If you use the DeepFilterNet3 model, please cite: *DeepFilterNet: Perceptually Motivated Real-Time Speech Enhancement*
+DeepFilterNet3 reference:
 
 ```bibtex
 @inproceedings{schroeter2023deepfilternet3,
   title = {{DeepFilterNet}: Perceptually Motivated Real-Time Speech Enhancement},
   author = {Schröter, Hendrik and Rosenkranz, Tobias and Escalante-B., Alberto N. and Maier, Andreas},
-  booktitle={INTERSPEECH},
-  year = {2023},
+  booktitle = {INTERSPEECH},
+  year = {2023}
 }
 ```
 
-If you use the multi-frame beamforming algorithms. please cite *Deep Multi-Frame Filtering for Hearing Aids*
+## 中文项目简介
 
-```bibtex
-@inproceedings{schroeter2023deep_mf,
-  title = {Deep Multi-Frame Filtering for Hearing Aids},
-  author = {Schröter, Hendrik and Rosenkranz, Tobias and Escalante-B., Alberto N. and Maier, Andreas},
-  booktitle={INTERSPEECH},
-  year = {2023},
-}
-```
-
-## License
-
-DeepFilterNet is free and open source! All code and model weights in this repository are dual-licensed under either:
-
-* MIT License ([LICENSE-MIT](LICENSE-MIT) or [http://opensource.org/licenses/MIT](http://opensource.org/licenses/MIT))
-* Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or [http://www.apache.org/licenses/LICENSE-2.0](http://www.apache.org/licenses/LICENSE-2.0))
-
-at your option. This means you can select the license you prefer!
-
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+DeepFilterNet3-RobustStream 是一个基于 DeepFilterNet3 预训练模型的语音增强工程化项目，重点不是重新训练模型，而是构建可验证、可部署的多会话音频服务。项目独立实现了多会话隔离与有界队列、SLO 感知公平调度、CPU 推理自适应调优，以及带序列号和时间戳校验的 WebSocket V2 音频协议。当前测试为 21/21 通过，线程优化和调度压力测试数据均保存在 `experiments/`，并明确标注了上下文流式后端的状态限制。
