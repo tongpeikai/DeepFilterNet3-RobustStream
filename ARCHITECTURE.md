@@ -25,5 +25,8 @@ replacement for the upstream Rust `DfTract` loop.
 Binary WebSocket frames contain little-endian mono float32 samples at 48 kHz. JSON control frames
 currently support `reset` and `stats`. Invalid/non-finite input is rejected before enqueueing.
 
+Every accepted WebSocket audio chunk is submitted to `FairSloScheduler` before
+`SessionManager.process`; scheduler metrics therefore reflect real API work.
+
 The scheduler pressure result is stored in `experiments/inference/scheduler_pressure.json` and
 uses a simulated backend, so policy testing does not consume model inference time.

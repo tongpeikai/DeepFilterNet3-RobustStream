@@ -13,6 +13,7 @@ from fastapi.responses import Response
 from .backends import IdentityProcessor
 from .engine import BackpressureError, SessionManager
 from .protocol import ProtocolError, StreamProtocolV2
+from .scheduler import FairSloScheduler, OverloadError
 
 
 class AudioEnhancer(Protocol):
@@ -23,12 +24,32 @@ class AudioEnhancer(Protocol):
 
 
 def create_app(
-    manager: SessionManager | None = None, enhancer: AudioEnhancer | None = None
+    manager: SessionManager | None = None,
+    enhancer: AudioEnhancer | None = None,
+    scheduler: FairSloScheduler | None = None,
 ) -> FastAPI:
     manager = manager or SessionManager(IdentityProcessor)
+    scheduler = scheduler or FairSloScheduler(max_inflight=32, max_per_user=8, rtf=1.0)
     app = FastAPI(title="DeepFilterNet3-RobustStream", version="0.1.0")
     app.state.sessions = manager
     app.state.enhancer = enhancer
+    app.state.scheduler = scheduler
+
+    async def scheduled_process(user_id: str, session_id: str, chunk: np.ndarray):
+        request = asyncio.create_task(
+            scheduler.submit(
+                user_id,
+                lambda: manager.process(session_id, chunk),
+                duration_s=chunk.size / 48_000,
+                deadline_ms=5_000,
+            )
+        )
+        # The scheduler is deliberately lightweight and has no background service;
+        # this pump keeps integration local to the request path.
+        while not request.done():
+            await scheduler.run_one()
+            await asyncio.sleep(0)
+        return (await request).value
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -66,6 +87,7 @@ def create_app(
     async def stream(websocket: WebSocket) -> None:
         await websocket.accept()
         session_id = await manager.create()
+        user_id = websocket.query_params.get("user_id", session_id)
         protocol_v2: StreamProtocolV2 | None = None
         await websocket.send_json(
             {"event": "ready", "session_id": session_id, "sample_rate": 48_000}
@@ -90,10 +112,12 @@ def create_app(
                     if chunk is None:
                         chunk = np.frombuffer(raw, dtype="<f4").copy()
                     try:
-                        output = await manager.process(session_id, chunk)
+                        output = await scheduled_process(user_id, session_id, chunk)
                         await websocket.send_bytes(output.astype("<f4", copy=False).tobytes())
                     except BackpressureError as exc:
                         await websocket.send_json({"event": "backpressure", "detail": str(exc)})
+                    except OverloadError as exc:
+                        await websocket.send_json({"event": "overload", "detail": str(exc), "retry_after_ms": exc.retry_after_ms})
                 elif message.get("text") is not None:
                     command = json.loads(message["text"])
                     if command.get("event") == "start" and command.get("protocol") == 2:

@@ -61,7 +61,7 @@ Further documentation: [architecture](ARCHITECTURE.md), [independent contributio
 
 ### Scheduling and protocol additions
 
-The optional `FairSloScheduler` adds RTF-based admission, per-user round-robin fairness,
+`FairSloScheduler` adds RTF-based admission, per-user round-robin fairness,
 priority/deadline checks and retry hints above the existing bounded queues. Protocol V2 adds
 sequence/timestamp/format validation, duplicate and gap detection, bounded chunks and reset
 feedback while preserving legacy V1 raw float32 clients. The simulated pressure result is saved in

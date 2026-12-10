@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from robuststream.api import create_app
 from robuststream.protocol import StreamProtocolV2
+from robuststream.scheduler import FairSloScheduler
 
 
 class GainEnhancer:
@@ -79,3 +80,18 @@ def test_v2_protocol_rejects_wrong_format_before_audio_processing():
         message = socket.receive_json()
         assert message["event"] == "protocol_error"
         assert message["recoverable"] is False
+
+
+def test_websocket_audio_is_accounted_by_scheduler():
+    scheduler = FairSloScheduler(max_inflight=2, max_per_user=2)
+    app = create_app(scheduler=scheduler)
+    client = TestClient(app)
+    with client.websocket_connect("/v1/stream?user_id=alice") as socket:
+        socket.receive_json()
+        socket.send_bytes(np.ones(16, dtype="<f4").tobytes())
+        np.frombuffer(socket.receive_bytes(), dtype="<f4")
+        socket.send_json({"event": "close"})
+        socket.receive_json()
+    snapshot = scheduler.snapshot()
+    assert snapshot["completed"] == 1
+    assert snapshot["rejected"] == 0

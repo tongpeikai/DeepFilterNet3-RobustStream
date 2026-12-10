@@ -32,6 +32,8 @@ DF3 checkpoint and input. Model outputs are unchanged because only scheduling is
 `robuststream/scheduler.py` adds round-robin per-user service above the existing fixed queues. It
 uses measured RTF for admission estimates, enforces per-user limits, honors priority/deadline
 budgets, and returns retry hints. This is scheduling policy, not a duplicate of queue backpressure.
+The WebSocket handler routes each accepted audio chunk through this scheduler before invoking the
+session processor.
 
 ## 4. Reliable audio stream protocol
 
